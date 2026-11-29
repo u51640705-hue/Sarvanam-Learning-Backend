@@ -15,16 +15,23 @@ export const loginController = async (
 
   if (!email || !password) {
     throw new BadRequest(
-      "Email and password are required",
+      "Email/username and password are required",
       ErrorCodes.BAD_REQUEST,
-    ); //throw vanekaii generic error throw gareko
+    );
   }
   const user = await prisma.user.findFirst({
-    where: { email },
+    where: { OR: [{ email }, { username: email }] },
   });
 
   if (!user) {
     throw new NotFoundException("User not found", ErrorCodes.USER_NOT_FOUND);
+  }
+
+  if (user.status !== "ACTIVE") {
+    throw new BadRequest(
+      "Account is inactive. Please contact administrator.",
+      ErrorCodes.BAD_REQUEST,
+    );
   }
 
   const isPasswordValid = compareSync(password, user!.password);
@@ -41,9 +48,11 @@ export const loginController = async (
     message: "Login successful",
     user: {
       id: user!.id,
+      username: user!.username,
       email: user!.email,
       name: user!.name,
       role: user!.role,
+      status: user!.status,
     },
     token,
   });

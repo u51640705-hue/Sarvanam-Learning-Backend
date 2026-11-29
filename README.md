@@ -68,16 +68,18 @@ Node.js/Express/TypeScript API with Prisma ORM and MongoDB Atlas for the Sarvana
 ## Environment Variables
 
 ```env
-DATABASE_URL=mongodb+srv://...
+DATABASE_URL=mongodb+srv://<user>:<password>@<cluster>/<db>
 JWT_SECRET=your_secret
 PORT=5000
 SEED_ADMIN_USERNAME=admin
-SEED_ADMIN_PASSWORD=12345
+SEED_ADMIN_PASSWORD=change_me
 SEED_ADMIN_ROLE=ADMIN
-CLOUDINARY_CLOUD_NAME=o0bxjcgi
-CLOUDINARY_API_KEY=729192995912785
-CLOUDINARY_API_SECRET=your_secret
+CLOUDINARY_CLOUD_NAME=your_cloud_name
+CLOUDINARY_API_KEY=your_api_key
+CLOUDINARY_API_SECRET=your_api_secret
 ```
+
+> Copy `.env` values from your own environment. Never commit real credentials.
 
 ## Development
 

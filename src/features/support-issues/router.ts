@@ -1,0 +1,28 @@
+import { Router } from "express";
+import { ErrorHandler } from "../../error-handler";
+import { AuthMiddleware } from "../Middleware/authMiddleware";
+import { TrainerGuard } from "../Middleware/trainerGuard";
+import {
+  createSupportIssue,
+  createSupportIssuesBatch,
+  listSupportIssues,
+  getSupportIssue,
+  updateSupportIssue,
+  deleteSupportIssue,
+} from "./controller";
+
+const router = Router();
+
+router.use(AuthMiddleware);
+
+// Read endpoints (ADMIN sees all; TRAINER sees own/assigned; LEARNER blocked by TrainerGuard)
+router.get("/", ErrorHandler(listSupportIssues));
+router.get("/:id", ErrorHandler(getSupportIssue));
+
+// Write endpoints (ADMIN + TRAINER only; LEARNER blocked by TrainerGuard)
+router.post("/", TrainerGuard, ErrorHandler(createSupportIssue));
+router.post("/batch", TrainerGuard, ErrorHandler(createSupportIssuesBatch));
+router.put("/:id", TrainerGuard, ErrorHandler(updateSupportIssue));
+router.delete("/:id", TrainerGuard, ErrorHandler(deleteSupportIssue));
+
+export default router;

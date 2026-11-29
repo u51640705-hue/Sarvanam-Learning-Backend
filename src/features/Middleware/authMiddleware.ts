@@ -62,6 +62,16 @@ export const AuthMiddleware = async (
       );
     }
 
+    // Reject inactive accounts (valid token, but account disabled)
+    if (user.status !== "ACTIVE") {
+      return next(
+        new UnauthorizedException(
+          "Account is inactive",
+          ErrorCodes.UNAUTHORIZED,
+        ),
+      );
+    }
+
     // Attach user to request
     req.user = user;
 

@@ -1,38 +1,39 @@
 import { PrismaClient } from "@prisma/client";
 import express from "express";
+import { createServer } from "http";
+import { Server } from "socket.io";
 import { errormiddleware } from "./features/Middleware/errors";
 import mainRouter from "./features/routes";
 import { Port } from "./secret";
 
 const app = express();
-const cors = require("cors");
+const httpServer = createServer(app);
+const io = new Server(httpServer, {
+  cors: {
+    origin: "*",
+    credentials: true,
+  },
+});
 
-// Allow requests from the Vercel frontend and localhost for development
-const allowedOrigins = [
-  "https://farm-fresh-order-hub.vercel.app",
-  "http://localhost:5173",
-  "http://localhost:3000",
-  "http://localhost:8080",
-];
+// Emit support issue events to connected clients
+export const emitSupportIssueEvent = (event: string, data: any) => {
+  io.emit("support-issue", { event, data });
+};
+
+io.on("connection", (socket) => {
+  console.log("Client connected:", socket.id);
+  socket.on("disconnect", () => {
+    console.log("Client disconnected:", socket.id);
+  });
+});
+
+const cors = require("cors");
 
 app.use(
   cors({
-    origin: function (
-      origin: string | undefined,
-      callback: (err: Error | null, allow?: boolean) => void,
-    ) {
-      // Allow requests with no origin (like mobile apps or curl requests)
-      // Also allow if origin is in the allowedOrigins list
-      if (!origin || allowedOrigins.includes(origin)) {
-        callback(null, true);
-      } else {
-        callback(new Error("Not allowed by CORS"), false);
-      }
-    },
+    origin: "*",
     credentials: true,
-    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization", "Accept"],
-  }),
+  })
 );
 
 app.use(express.json());
@@ -44,7 +45,7 @@ app.use("/api", mainRouter);
 app.use(errormiddleware);
 
 const startServer = (port: number, attempts = 3) => {
-  const server = app.listen(port, () => {
+  const server = httpServer.listen(port, () => {
     console.log(`Server is running on port ${port}`);
     console.log("CTR + C to exit");
   });
