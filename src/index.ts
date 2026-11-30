@@ -15,6 +15,10 @@ const io = new Server(httpServer, {
   },
 });
 
+// Parse JSON bodies
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+
 // Emit support issue events to connected clients
 export const emitSupportIssueEvent = (event: string, data: any) => {
   io.emit("support-issue", { event, data });
