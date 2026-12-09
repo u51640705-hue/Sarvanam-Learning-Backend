@@ -15,9 +15,10 @@ const router = Router();
 
 router.use(AuthMiddleware);
 
-// Read endpoints (ADMIN sees all; TRAINER sees own/assigned; LEARNER blocked by TrainerGuard)
-router.get("/", ErrorHandler(listSupportIssues));
-router.get("/:id", ErrorHandler(getSupportIssue));
+// All Support Issue Management endpoints require ADMIN or TRAINER.
+// LEARNER (and unknown roles) receive 403 Forbidden from TrainerGuard.
+router.get("/", TrainerGuard, ErrorHandler(listSupportIssues));
+router.get("/:id", TrainerGuard, ErrorHandler(getSupportIssue));
 
 // Write endpoints (ADMIN + TRAINER only; LEARNER blocked by TrainerGuard)
 router.post("/", TrainerGuard, ErrorHandler(createSupportIssue));

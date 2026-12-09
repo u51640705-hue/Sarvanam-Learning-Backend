@@ -2,7 +2,6 @@ import { Request, Response } from "express";
 import prisma from "../../prisma-client";
 import { NotFoundException } from "../Exception/notfound-exception";
 import { BadRequest } from "../Exception/bad-request";
-import { ForbiddenException } from "../Exception/forbidden";
 import { ErrorCodes } from "../Exception/root";
 import { emitSupportIssueEvent } from "../../index";
 
@@ -26,17 +25,9 @@ const mapStatus = (status: string | undefined): string => {
 };
 
 const buildWhere = (user: any, query: any) => {
+  // Support Issue Management is global: ADMIN and TRAINER share the same
+  // dataset. No creator/handler/assignee-specific filtering is applied.
   const where: any = {};
-
-  if (user.role === "ADMIN") {
-    // Admin sees all issues
-  } else if (user.role === "TRAINER") {
-    // Trainer sees issues they reported OR are assigned to
-    where.OR = [
-      { reportedBy: user.id },
-      { assignedTo: user.id },
-    ];
-  }
 
   if (query.status) {
     where.status = query.status;
@@ -78,11 +69,6 @@ export const createSupportIssue = async (req: Request, res: Response) => {
   // Validate assignedTo if provided
   if (assignedTo && !isValidObjectId(assignedTo)) {
     throw new BadRequest("Invalid assignedTo user ID", ErrorCodes.BAD_REQUEST);
-  }
-
-  // Only ADMIN can assign to another user; TRAINER can only assign to self
-  if (assignedTo && isValidObjectId(assignedTo) && user.role !== "ADMIN" && assignedTo !== user.id) {
-    throw new ForbiddenException("Trainers can only assign issues to themselves", ErrorCodes.FORBIDDEN);
   }
 
   const issue = await prisma.supportIssue.create({
@@ -127,11 +113,6 @@ export const createSupportIssuesBatch = async (req: Request, res: Response) => {
   for (const issue of issues) {
     if (!issue.title || !issue.description || !issue.category) {
       throw new BadRequest("Each issue needs title, description, and category", ErrorCodes.BAD_REQUEST);
-    }
-
-    // Only ADMIN can assign to another user; TRAINER can only assign to self
-    if (issue.assignedTo && isValidObjectId(issue.assignedTo) && user.role !== "ADMIN" && issue.assignedTo !== user.id) {
-      throw new ForbiddenException("Trainers can only assign issues to themselves", ErrorCodes.FORBIDDEN);
     }
 
     // Check for duplicate: same title, description, category, reportedBy
@@ -205,7 +186,6 @@ export const listSupportIssues = async (req: Request, res: Response) => {
 };
 
 export const getSupportIssue = async (req: Request, res: Response) => {
-  const user = req.user as any;
   const { id } = req.params;
 
   if (!isValidObjectId(id)) {
@@ -224,18 +204,10 @@ export const getSupportIssue = async (req: Request, res: Response) => {
     throw new NotFoundException("Support issue not found", ErrorCodes.USER_NOT_FOUND);
   }
 
-  // Role-based access check
-  if (user.role === "TRAINER") {
-    if (issue.reportedBy !== user.id && issue.assignedTo !== user.id) {
-      throw new ForbiddenException("You can only view issues you reported or are assigned to", ErrorCodes.FORBIDDEN);
-    }
-  }
-
   res.json(issue);
 };
 
 export const updateSupportIssue = async (req: Request, res: Response) => {
-  const user = req.user as any;
   const { id } = req.params;
   const {
     title,
@@ -258,21 +230,6 @@ export const updateSupportIssue = async (req: Request, res: Response) => {
   const issue = await prisma.supportIssue.findUnique({ where: { id } });
   if (!issue) {
     throw new NotFoundException("Support issue not found", ErrorCodes.USER_NOT_FOUND);
-  }
-
-  // Role-based access check
-  if (user.role === "TRAINER") {
-    if (issue.reportedBy !== user.id && issue.assignedTo !== user.id) {
-      throw new ForbiddenException("You can only update issues you reported or are assigned to", ErrorCodes.FORBIDDEN);
-    }
-    // Trainers cannot change the reportedBy field
-    if (title !== undefined && issue.reportedBy !== user.id) {
-      // Allow updating title/description for own issues
-    }
-    // Only ADMIN can change assignedTo to another user
-    if (assignedTo !== undefined && assignedTo !== null && isValidObjectId(assignedTo) && assignedTo !== issue.assignedTo && assignedTo !== user.id) {
-      throw new ForbiddenException("Trainers can only assign issues to themselves", ErrorCodes.FORBIDDEN);
-    }
   }
 
   const updated = await prisma.supportIssue.update({
@@ -302,7 +259,6 @@ export const updateSupportIssue = async (req: Request, res: Response) => {
 };
 
 export const deleteSupportIssue = async (req: Request, res: Response) => {
-  const user = req.user as any;
   const { id } = req.params;
 
   if (!isValidObjectId(id)) {
@@ -312,13 +268,6 @@ export const deleteSupportIssue = async (req: Request, res: Response) => {
   const issue = await prisma.supportIssue.findUnique({ where: { id } });
   if (!issue) {
     throw new NotFoundException("Support issue not found", ErrorCodes.USER_NOT_FOUND);
-  }
-
-  // Role-based access check
-  if (user.role === "TRAINER") {
-    if (issue.reportedBy !== user.id && issue.assignedTo !== user.id) {
-      throw new ForbiddenException("You can only delete issues you reported or are assigned to", ErrorCodes.FORBIDDEN);
-    }
   }
 
   await prisma.supportIssue.delete({ where: { id } });

@@ -1,4 +1,4 @@
-import { Request, Response } from "express";
+﻿import { Request, Response } from "express";
 import multer from "multer";
 import prisma from "../../prisma-client";
 import { NotFoundException } from "../Exception/notfound-exception";
@@ -49,44 +49,67 @@ const resolveLessonId = async (lessonId: string, courseId: string) => {
   throw new BadRequest("Invalid lessonId for this course", ErrorCodes.BAD_REQUEST);
 };
 
-const buildWhere = (user: any, query: any) => {
+// Resolve the set of ACTIVE course IDs. Learner video visibility is scoped to
+// videos whose parent course is ACTIVE. The trainingVideo model stores courseId
+// as a plain ObjectId string (no Prisma relation), so we resolve active courses
+// explicitly instead of using a nested relation filter.
+const getActiveCourseIds = async (): Promise<string[]> => {
+  const activeCourses = await prisma.course.findMany({
+    where: { status: "ACTIVE" },
+    select: { id: true },
+  });
+  return activeCourses.map((c) => c.id);
+};
+
+const buildWhere = async (user: any, query: any) => {
   const where: any = {};
 
   if (user.role === "LEARNER") {
-    // Learners can only see published, non-hidden videos whose release date has arrived.
-    // Query parameters such as ?hidden=true, ?upcoming=true, or ?isPublished=false
-    // are intentionally ignored for learners — security overrides any client-supplied filter.
+    // Learner visibility is enforced entirely on the backend. Client-supplied
+    // filters (?hidden=, ?isPublished=, ?upcoming=, ?courseId=) cannot broaden
+    // access. A video is visible only when ALL of the following hold:
+    //   - it is published (isPublished = true)
+    //   - it is not hidden (hidden !== true; legacy docs without the field count
+    //     as not hidden)
+    //   - its releaseDate is null (immediately available) OR has already arrived
+    //   - its parent course is ACTIVE
+    // Uploader / trainer assignment is intentionally NOT considered.
+    // NOTE: `hidden` is filtered in JS below because legacy documents in MongoDB
+    // do not contain the `hidden` field, and Prisma's `hidden: false` filter
+    // excludes documents where the field is absent.
     where.isPublished = true;
-    where.hidden = false;
-    where.releaseDate = {
-      lte: now(),
-    };
+    where.releaseDate = { lte: now() };
+
+    const activeCourseIds = await getActiveCourseIds();
+
+    if (query.courseId) {
+      where.courseId = activeCourseIds.includes(query.courseId)
+        ? query.courseId
+        : "__no_active_course__";
+    } else {
+      where.courseId = { in: activeCourseIds };
+    }
+
+    return where;
   }
 
-  if (user.role === "TRAINER") {
-    // ADMIN and TRAINER see all videos regardless of uploader.
-    // No trainerId ownership filter applied.
-  }
-
+  // ADMIN + TRAINER: complete global catalog regardless of uploader, course
+  // assignment, or visibility status. No trainerId ownership filter is applied.
   if (query.courseId) {
     where.courseId = query.courseId;
   }
 
-  // Only apply isPublished/upcoming filters for non-learner roles.
-  if (user.role !== "LEARNER") {
-    if (query.isPublished !== undefined) {
-      where.isPublished = query.isPublished === "true";
-    }
+  if (query.isPublished !== undefined) {
+    where.isPublished = query.isPublished === "true";
+  }
 
-    if (query.upcoming === "true") {
-      where.isPublished = true;
-      where.hidden = false;
-      where.releaseDate = { gt: now() };
-    }
+  if (query.upcoming === "true") {
+    where.isPublished = true;
+    where.releaseDate = { gt: now() };
+  }
 
-    if (query.hidden !== undefined) {
-      where.hidden = query.hidden === "true";
-    }
+  if (query.hidden !== undefined) {
+    where.hidden = query.hidden === "true";
   }
 
   return where;
@@ -95,7 +118,7 @@ const buildWhere = (user: any, query: any) => {
 export const listTrainingVideos = async (req: Request, res: Response) => {
   try {
     const user = req.user as any;
-    const where = buildWhere(user, req.query);
+    const where = await buildWhere(user, req.query);
 
     const videos = await prisma.trainingVideo.findMany({
       where,
@@ -122,7 +145,14 @@ export const listTrainingVideos = async (req: Request, res: Response) => {
       orderBy: { createdAt: "desc" },
     });
 
-    res.json(videos);
+    // Legacy documents may omit `hidden`; treat absent as not hidden. Only
+    // applied for learners â€” admins/trainers manage visibility explicitly.
+    const visible =
+      user.role === "LEARNER"
+        ? videos.filter((v: any) => v.hidden !== true)
+        : videos;
+
+    res.json(visible);
   } catch (err) {
     throw new NotFoundException(
       "Error fetching training videos",
@@ -142,10 +172,23 @@ export const getTrainingVideo = async (req: Request, res: Response) => {
     }
 
     if (user.role === "LEARNER") {
+      // Enforce the full learner eligibility rule on direct ID lookups too, so a
+      // learner cannot fetch a restricted video by guessing/knowing its ID.
+      // A null releaseDate counts as immediately available.
+      let courseActive = false;
+      if (video.courseId) {
+        const course = await prisma.course.findUnique({
+          where: { id: video.courseId },
+          select: { status: true },
+        });
+        courseActive = !!course && course.status === "ACTIVE";
+      }
+
       if (
         !video.isPublished ||
         video.hidden ||
-        (video.releaseDate && video.releaseDate > now())
+        (video.releaseDate && video.releaseDate > now()) ||
+        !courseActive
       ) {
         throw new NotFoundException("Video not found", ErrorCodes.USER_NOT_FOUND);
       }
@@ -353,7 +396,7 @@ export const getVideosByCourse = async (req: Request, res: Response) => {
   try {
     const user = req.user as any;
     const { courseId } = req.params;
-    const where = buildWhere(user, { courseId });
+    const where = await buildWhere(user, { courseId });
 
     const videos = await prisma.trainingVideo.findMany({
       where,
@@ -379,7 +422,9 @@ export const getVideosByCourse = async (req: Request, res: Response) => {
       orderBy: { createdAt: "asc" },
     });
 
-    res.json(videos);
+    const visible = videos.filter((v: any) => v.hidden !== true);
+
+    res.json(visible);
   } catch (err) {
     throw new NotFoundException("Error fetching videos", ErrorCodes.USER_NOT_FOUND);
   }
@@ -387,9 +432,9 @@ export const getVideosByCourse = async (req: Request, res: Response) => {
 
 export const getCompletedVideos = async (req: Request, res: Response) => {
   try {
-    const user = req.user as any;
     // Derive the username from the authenticated token only.
     // Never trust a client-supplied ?username= query param (prevents IDOR).
+    const user = req.user as any;
     const username = user?.username || user?.email;
 
     if (!username) {
