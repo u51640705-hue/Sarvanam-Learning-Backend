@@ -132,7 +132,34 @@ model completedVideo {
   @@index([username])
   @@index([videoId])
   @@index([courseId])
-  @@unique([username, videoId])
+}
+
+model notification {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  type      String   @map("type")
+  title     String   @map("title")
+  message   String   @map("message")
+  audience  String   @default("LEARNER") @map("audience")
+  courseId  String?  @map("courseId") @db.ObjectId
+  videoId   String?  @map("videoId") @db.ObjectId
+  lessonId  String?  @map("lessonId") @db.ObjectId
+  link      String?  @map("link")
+  createdAt DateTime @default(now()) @map("createdAt")
+
+  @@index([createdAt])
+  @@index([videoId])
+  @@index([type])
+  @@index([audience])
+}
+
+model notificationRead {
+  id             String   @id @default(auto()) @map("_id") @db.ObjectId
+  notificationId String   @map("notificationId") @db.ObjectId
+  userId         String   @map("userId") @db.ObjectId
+  readAt         DateTime @default(now()) @map("readAt")
+
+  @@unique([notificationId, userId])
+  @@index([userId])
 }
 
 model supportIssue {

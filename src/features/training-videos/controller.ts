@@ -6,6 +6,10 @@ import { BadRequest } from "../Exception/bad-request";
 import { ForbiddenException } from "../Exception/forbidden";
 import { ErrorCodes } from "../Exception/root";
 import { cloudinary, deleteCloudinaryAsset } from "./cloudinary";
+import {
+  notifyNewVideo,
+  notifyUpcomingVideo,
+} from "../notifications/controller";
 
 // Multer memory storage for Cloudinary uploads
 const storage = multer.memoryStorage();
@@ -262,6 +266,18 @@ export const createTrainingVideo = async (req: Request, res: Response) => {
   });
 
   res.status(201).json({ message: "Training video created", video });
+
+  // Generate notifications after successful creation (fire-and-forget).
+  const courseInfo = await prisma.course.findUnique({ where: { id: courseId }, select: { title: true, status: true } });
+  if (courseInfo && courseInfo.status === "ACTIVE") {
+    if (video.isPublished && !video.hidden) {
+      if (video.releaseDate && new Date(video.releaseDate) > now()) {
+        notifyUpcomingVideo(video, courseInfo.title);
+      } else {
+        notifyNewVideo(video, courseInfo.title);
+      }
+    }
+  }
 };
 
 export const updateTrainingVideo = async (req: Request, res: Response) => {
@@ -336,10 +352,22 @@ export const updateTrainingVideo = async (req: Request, res: Response) => {
   });
 
   res.json({ message: "Training video updated", video: updated });
+
+  // Generate upcoming notification if release date set to future (fire-and-forget).
+  if (updated.isPublished && !updated.hidden && updated.releaseDate && new Date(updated.releaseDate) > now()) {
+    const courseInfo = await prisma.course.findUnique({ where: { id: updated.courseId }, select: { title: true, status: true } });
+    if (courseInfo && courseInfo.status === "ACTIVE") {
+      notifyUpcomingVideo(updated, courseInfo.title);
+    }
+  }
 };
 
 export const deleteTrainingVideo = async (req: Request, res: Response) => {
   const { id } = req.params;
+
+  if (!isValidObjectId(id)) {
+    throw new BadRequest("Invalid video ID", ErrorCodes.BAD_REQUEST);
+  }
 
   const video = await prisma.trainingVideo.findUnique({ where: { id } });
   if (!video) {
@@ -492,8 +520,10 @@ export const uploadVideoToCloudinary = async (req: Request, res: Response) => {
     });
   } catch (err) {
     if (err instanceof BadRequest) throw err;
+    const e: any = err;
+    const msg = e?.message ?? String(e);
     console.error("Cloudinary video upload error:", err);
-    throw new BadRequest("Video upload failed", ErrorCodes.BAD_REQUEST);
+    throw new BadRequest(`Video upload failed: ${msg}`, ErrorCodes.BAD_REQUEST);
   }
 };
 
@@ -515,7 +545,9 @@ export const uploadThumbnailToCloudinary = async (req: Request, res: Response) =
     });
   } catch (err) {
     if (err instanceof BadRequest) throw err;
+    const e: any = err;
+    const msg = e?.message ?? String(e);
     console.error("Cloudinary thumbnail upload error:", err);
-    throw new BadRequest("Thumbnail upload failed", ErrorCodes.BAD_REQUEST);
+    throw new BadRequest(`Thumbnail upload failed: ${msg}`, ErrorCodes.BAD_REQUEST);
   }
 };

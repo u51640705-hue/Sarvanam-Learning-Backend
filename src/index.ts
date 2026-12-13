@@ -4,6 +4,7 @@ import { createServer } from "http";
 import { Server } from "socket.io";
 import { errormiddleware } from "./features/Middleware/errors";
 import mainRouter from "./features/routes";
+import { checkScheduledReleases } from "./features/notifications/controller";
 import { Port } from "./secret";
 
 const app = express();
@@ -71,5 +72,11 @@ const startServer = (port: number, attempts = 3) => {
     }
   });
 };
+
+// Periodically detect scheduled videos whose release date has arrived.
+setInterval(() => {
+  checkScheduledReleases();
+}, 60 * 1000);
+checkScheduledReleases();
 
 startServer(Port);
