@@ -1,5 +1,8 @@
 ﻿import { Request, Response } from "express";
 import multer from "multer";
+import fs from "fs";
+import os from "os";
+import path from "path";
 import prisma from "../../prisma-client";
 import { NotFoundException } from "../Exception/notfound-exception";
 import { BadRequest } from "../Exception/bad-request";
@@ -11,8 +14,22 @@ import {
   notifyUpcomingVideo,
 } from "../notifications/controller";
 
-// Multer memory storage for Cloudinary uploads
-const storage = multer.memoryStorage();
+// Temp directory for uploads (not permanent storage; files are deleted after Cloudinary upload)
+const TEMP_UPLOAD_DIR = path.join(os.tmpdir(), "sarvanam-uploads");
+if (!fs.existsSync(TEMP_UPLOAD_DIR)) {
+  fs.mkdirSync(TEMP_UPLOAD_DIR, { recursive: true });
+}
+
+// Disk storage for temporary upload files (avoids buffering large files entirely in memory)
+const storage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    cb(null, TEMP_UPLOAD_DIR);
+  },
+  filename: (req, file, cb) => {
+    const uniqueSuffix = Date.now() + "-" + Math.round(Math.random() * 1e9);
+    cb(null, `${uniqueSuffix}-${file.originalname}`);
+  },
+});
 
 const fileFilter = (req: Request, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
   const allowedVideoTypes = ["video/mp4", "video/webm", "video/ogg", "video/quicktime", "video/x-msvideo", "video/x-matroska"];
@@ -485,17 +502,20 @@ export const getCompletedVideos = async (req: Request, res: Response) => {
 };
 
 // Cloudinary upload endpoints
-const uploadToCloudinary = (buffer: Buffer, options: any): Promise<any> => {
-  return new Promise((resolve, reject) => {
-    const uploadStream = cloudinary.uploader.upload_stream(options, (error, result) => {
-      if (error) {
-        reject(error);
-      } else {
-        resolve(result);
-      }
+// Stream a temp file to Cloudinary with chunked upload. Deletes the temp file
+// after the upload attempt (success or failure) — never stored permanently.
+const uploadFileToCloudinary = async (filePath: string, options: any): Promise<any> => {
+  try {
+    const result = await cloudinary.uploader.upload(filePath, {
+      ...options,
+      resource_type: options.resource_type || "auto",
     });
-    uploadStream.end(buffer);
-  });
+    return result;
+  } finally {
+    try {
+      fs.unlinkSync(filePath);
+    } catch {}
+  }
 };
 
 export const uploadVideoToCloudinary = async (req: Request, res: Response) => {
@@ -504,7 +524,7 @@ export const uploadVideoToCloudinary = async (req: Request, res: Response) => {
       throw new BadRequest("No video file uploaded", ErrorCodes.BAD_REQUEST);
     }
 
-    const result = await uploadToCloudinary(req.file.buffer, {
+    const result = await uploadFileToCloudinary(req.file.path, {
       resource_type: "video",
       folder: "sarvanam/training-videos",
       chunk_size: 6000000,
@@ -522,8 +542,24 @@ export const uploadVideoToCloudinary = async (req: Request, res: Response) => {
     if (err instanceof BadRequest) throw err;
     const e: any = err;
     const msg = e?.message ?? String(e);
+    const httpCode = e?.http_code;
+
+    // Map Cloudinary errors to user-friendly messages and status codes
+    let userMessage = `Video upload failed: ${msg}`;
+    let status = 400;
+
+    if (httpCode === 413 || /(too large|entity too large|file size|exceeds)/i.test(msg)) {
+      userMessage = "Video file is too large. Please use a smaller video file.";
+      status = 413;
+    } else if (/ (authentication|api_key|cloud_name|unauthorized|invalid credentials)/i.test(msg)) {
+      userMessage = "Video upload service is not configured. Please contact support.";
+      status = 500;
+    }
+
     console.error("Cloudinary video upload error:", err);
-    throw new BadRequest(`Video upload failed: ${msg}`, ErrorCodes.BAD_REQUEST);
+    const error = new BadRequest(userMessage, ErrorCodes.BAD_REQUEST);
+    (error as any).status = status;
+    throw error;
   }
 };
 
@@ -533,7 +569,7 @@ export const uploadThumbnailToCloudinary = async (req: Request, res: Response) =
       throw new BadRequest("No thumbnail file uploaded", ErrorCodes.BAD_REQUEST);
     }
 
-    const result = await uploadToCloudinary(req.file.buffer, {
+    const result = await uploadFileToCloudinary(req.file.path, {
       resource_type: "image",
       folder: "sarvanam/training-thumbnails",
     });
@@ -547,7 +583,22 @@ export const uploadThumbnailToCloudinary = async (req: Request, res: Response) =
     if (err instanceof BadRequest) throw err;
     const e: any = err;
     const msg = e?.message ?? String(e);
+    const httpCode = e?.http_code;
+
+    let userMessage = `Thumbnail upload failed: ${msg}`;
+    let status = 400;
+
+    if (httpCode === 413 || /(too large|entity too large|file size|exceeds)/i.test(msg)) {
+      userMessage = "Image file is too large. Please use a smaller image.";
+      status = 413;
+    } else if (/ (authentication|api_key|cloud_name|unauthorized|invalid credentials)/i.test(msg)) {
+      userMessage = "Image upload service is not configured. Please contact support.";
+      status = 500;
+    }
+
     console.error("Cloudinary thumbnail upload error:", err);
-    throw new BadRequest(`Thumbnail upload failed: ${msg}`, ErrorCodes.BAD_REQUEST);
+    const error = new BadRequest(userMessage, ErrorCodes.BAD_REQUEST);
+    (error as any).status = status;
+    throw error;
   }
 };
