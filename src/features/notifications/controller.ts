@@ -37,35 +37,35 @@ export const createNotification = async (data: {
 };
 
 // Helper: notify about a newly uploaded (published or not) video.
-export const notifyNewVideo = async (video: any, courseTitle: string) => {
+export const notifyNewVideo = async (video: any, courseTitle: string, courseId: string) => {
   if (!video || !video.isPublished) return; // only notify for published videos
   if (video.hidden) return;
   await createNotification({
     type: "NEW_VIDEO",
     title: "New Training Video Available",
-    message: `${video.title} - ${courseTitle}`,
+    message: `A new training video, "${video.title}", has been added to the ${courseTitle} course. Start watching now!`,
     audience: "LEARNER",
-    courseId: video.courseId,
+    courseId,
     videoId: video.id,
     lessonId: video.lessonId || undefined,
-    link: `/courses/${encodeURIComponent(courseTitle)}`,
+    link: `/courses/${encodeURIComponent(courseId)}`,
   });
 };
 
 // Helper: notify about a scheduled (future release) video.
-export const notifyUpcomingVideo = async (video: any, courseTitle: string) => {
+export const notifyUpcomingVideo = async (video: any, courseTitle: string, courseId: string) => {
   if (!video || !video.isPublished || video.hidden) return;
   if (!video.releaseDate || new Date(video.releaseDate) <= now()) return;
   const dateStr = new Date(video.releaseDate).toLocaleDateString();
   await createNotification({
     type: "UPCOMING_VIDEO",
     title: "Upcoming Training Video",
-    message: `${video.title} - ${courseTitle} (releases ${dateStr})`,
+    message: `A new training video, "${video.title}", is scheduled to be available on ${dateStr}.`,
     audience: "LEARNER",
-    courseId: video.courseId,
+    courseId,
     videoId: video.id,
     lessonId: video.lessonId || undefined,
-    link: `/courses/${encodeURIComponent(courseTitle)}`,
+    link: `/courses/${encodeURIComponent(courseId)}`,
   });
 };
 
@@ -90,13 +90,13 @@ export const checkScheduledReleases = async () => {
       if (existing) continue;
       await createNotification({
         type: "RELEASED",
-        title: "New Video Now Available",
-        message: `${v.title} - ${course.title}`,
+        title: "New Training Video Released",
+        message: `The scheduled video, "${v.title}", is now available in the ${course.title} course. Start learning!`,
         audience: "LEARNER",
         courseId: v.courseId,
         videoId: v.id,
         lessonId: v.lessonId || undefined,
-        link: `/courses/${encodeURIComponent(course.title)}`,
+        link: `/courses/${encodeURIComponent(v.courseId)}`,
       });
     }
   } catch (err) {

@@ -289,9 +289,9 @@ export const createTrainingVideo = async (req: Request, res: Response) => {
   if (courseInfo && courseInfo.status === "ACTIVE") {
     if (video.isPublished && !video.hidden) {
       if (video.releaseDate && new Date(video.releaseDate) > now()) {
-        notifyUpcomingVideo(video, courseInfo.title);
+        notifyUpcomingVideo(video, courseInfo.title, courseId);
       } else {
-        notifyNewVideo(video, courseInfo.title);
+        notifyNewVideo(video, courseInfo.title, courseId);
       }
     }
   }
@@ -374,7 +374,7 @@ export const updateTrainingVideo = async (req: Request, res: Response) => {
   if (updated.isPublished && !updated.hidden && updated.releaseDate && new Date(updated.releaseDate) > now()) {
     const courseInfo = await prisma.course.findUnique({ where: { id: updated.courseId }, select: { title: true, status: true } });
     if (courseInfo && courseInfo.status === "ACTIVE") {
-      notifyUpcomingVideo(updated, courseInfo.title);
+      notifyUpcomingVideo(updated, courseInfo.title, updated.courseId);
     }
   }
 };
