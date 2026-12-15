@@ -13,6 +13,13 @@ import {
   notifyNewVideo,
   notifyUpcomingVideo,
 } from "../notifications/controller";
+import {
+  tokenizeQuery,
+  normalizeWords,
+  scoreVideo,
+  compareScores,
+  FuzzyScore,
+} from "./fuzzySearch";
 
 // Temp directory for uploads (not permanent storage; files are deleted after Cloudinary upload)
 const TEMP_UPLOAD_DIR = path.join(os.tmpdir(), "sarvanam-uploads");
@@ -84,7 +91,6 @@ const getActiveCourseIds = async (): Promise<string[]> => {
 
 const buildWhere = async (user: any, query: any) => {
   const where: any = {};
-  const search = typeof query.search === "string" ? query.search.trim() : "";
 
   if (user.role === "LEARNER") {
     // Learner visibility is enforced entirely on the backend. Client-supplied
@@ -132,57 +138,9 @@ const buildWhere = async (user: any, query: any) => {
     }
   }
 
-  // Server-side text search (case-insensitive, trimmed). Strict rules:
-  //   - Query is split into tokens (>= 2 chars); EVERY token must match
-  //     somewhere (AND across tokens), so one keyword cannot flood results
-  //     with unrelated videos.
-  //   - Matching is substring-based, so middle text (e.g. "obile" in
-  //     "Mobile") still finds the video.
-  //   - A token matches title, description, stored lesson name, course
-  //     name, or lesson name.
-  // Applied as AND clauses on top of the role restrictions above, so search
-  // can never broaden what a LEARNER is allowed to see.
-  if (search) {
-    const tokens = search
-      .toLowerCase()
-      .split(/\s+/)
-      .filter((t: string) => t.length >= 2);
-
-    if (tokens.length > 0) {
-      const andConditions: any[] = await Promise.all(
-        tokens.map(async (token: string) => {
-          const [matchedCourses, matchedLessons] = await Promise.all([
-            prisma.course.findMany({
-              where: { title: { contains: token, mode: "insensitive" } },
-              select: { id: true },
-            }),
-            prisma.lesson.findMany({
-              where: { title: { contains: token, mode: "insensitive" } },
-              select: { id: true },
-            }),
-          ]);
-
-          const orConditions: any[] = [
-            { title: { contains: token, mode: "insensitive" } },
-            { description: { contains: token, mode: "insensitive" } },
-            { lesson: { contains: token, mode: "insensitive" } },
-          ];
-          if (matchedCourses.length > 0) {
-            orConditions.push({ courseId: { in: matchedCourses.map((c) => c.id) } });
-          }
-          if (matchedLessons.length > 0) {
-            orConditions.push({ lessonId: { in: matchedLessons.map((l) => l.id) } });
-          }
-          return { OR: orConditions };
-        })
-      );
-
-      where.AND = andConditions;
-    } else {
-      // Search text present but no token of 2+ chars: strict no-match.
-      where.id = { in: [] };
-    }
-  }
+  // Note: text search (?search=) is applied in listTrainingVideos AFTER
+  // this role scoping, via fuzzy scoring (see fuzzySearch.ts). Search can
+  // never broaden what a LEARNER is allowed to see.
 
   return where;
 };
@@ -191,7 +149,16 @@ export const listTrainingVideos = async (req: Request, res: Response) => {
   try {
     const user = req.user as any;
     const where = await buildWhere(user, req.query);
-    const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+    const searchRaw =
+      typeof req.query.search === "string" ? req.query.search.trim() : "";
+    const tokens = tokenizeQuery(searchRaw).filter((t: string) => t.length >= 2);
+    // Paginated shape only for search/default-list requests. Existing
+    // callers (no search, no limit) keep the legacy bare-array response.
+    const wantsPage = searchRaw !== "" || req.query.limit !== undefined;
+    const parsedLimit = parseInt(String(req.query.limit ?? "5"), 10);
+    const limit = Math.min(5, Math.max(1, isNaN(parsedLimit) ? 5 : parsedLimit));
+    const parsedOffset = parseInt(String(req.query.offset ?? "0"), 10);
+    const offset = Math.max(0, isNaN(parsedOffset) ? 0 : parsedOffset);
 
     const videos = await prisma.trainingVideo.findMany({
       where,
@@ -216,8 +183,10 @@ export const listTrainingVideos = async (req: Request, res: Response) => {
         updatedAt: true,
       },
       orderBy: { createdAt: "desc" },
-      // Fetch a wider candidate set for relevance ranking, then return top 20.
-      ...(search ? { take: 100 } : {}),
+      // Paginated/search requests fetch a bounded candidate set (fuzzy
+      // scoring runs server-side over role-filtered rows); only one page
+      // of at most 5 is ever returned. Legacy calls stay unbounded.
+      ...(wantsPage ? { take: 1000 } : {}),
     });
 
     // Legacy documents may omit `hidden`; treat absent as not hidden. Only
@@ -227,20 +196,25 @@ export const listTrainingVideos = async (req: Request, res: Response) => {
         ? videos.filter((v: any) => v.hidden !== true)
         : videos;
 
-    // For search results, resolve display course/lesson titles (courseId is a
-    // plain string with no Prisma relation). Sidebar-legacy courseIds
-    // ("sidebar-<Title>") resolve to the title itself.
-    if (search && visible.length > 0) {
+    if (!wantsPage) {
+      return res.json(visible);
+    }
+
+    // Resolve display course/lesson titles (courseId is a plain string with
+    // no Prisma relation). Sidebar-legacy courseIds ("sidebar-<Title>")
+    // resolve to the title itself.
+    const enrich = async (rows: any[]) => {
+      if (rows.length === 0) return rows;
       const courseIds = Array.from(
         new Set(
-          visible
+          rows
             .map((v: any) => v.courseId)
             .filter((id: any) => typeof id === "string" && /^[0-9a-fA-F]{24}$/.test(id))
         )
       ) as string[];
       const lessonIds = Array.from(
         new Set(
-          visible
+          rows
             .map((v: any) => v.lessonId)
             .filter((id: any) => typeof id === "string" && /^[0-9a-fA-F]{24}$/.test(id))
         )
@@ -258,7 +232,7 @@ export const listTrainingVideos = async (req: Request, res: Response) => {
       const courseTitleById = new Map(courses.map((c) => [c.id, c.title]));
       const lessonTitleById = new Map(lessons.map((l) => [l.id, l.title]));
 
-      const enriched = visible.map((v: any) => ({
+      return rows.map((v: any) => ({
         ...v,
         courseTitle:
           courseTitleById.get(v.courseId) ||
@@ -267,28 +241,53 @@ export const listTrainingVideos = async (req: Request, res: Response) => {
             : v.course || ""),
         lessonTitle: v.lesson || lessonTitleById.get(v.lessonId) || "",
       }));
+    };
 
-      // Strict relevance ranking: title matches first, then course/lesson
-      // matches, then description-only matches. Stable sort keeps the
-      // existing createdAt-desc order within each rank.
-      const tokens = search
-        .toLowerCase()
-        .split(/\s+/)
-        .filter((t: string) => t.length >= 2);
-      const scoreVideo = (v: any) => {
-        const title = (v.title || "").toLowerCase();
-        const courseName = (v.courseTitle || "").toLowerCase();
-        const lessonName = (v.lesson || v.lessonTitle || "").toLowerCase();
-        if (tokens.some((t) => title.includes(t))) return 3;
-        if (tokens.some((t) => courseName.includes(t) || lessonName.includes(t))) return 2;
-        return 1;
-      };
-      enriched.sort((a: any, b: any) => scoreVideo(b) - scoreVideo(a));
+    if (searchRaw) {
+      // Strict: search text with no token of 2+ chars matches nothing.
+      if (tokens.length === 0) {
+        return res.json({ results: [], total: 0, limit, offset, hasMore: false });
+      }
 
-      return res.json(enriched.slice(0, 20));
+      // Fuzzy scoring over role-filtered candidates: exact > starts-with >
+      // partial > typo-tolerant, every token must match.
+      const enrichedAll = await enrich(visible);
+      const scored: { v: any; score: FuzzyScore }[] = [];
+      for (const v of enrichedAll) {
+        const score = scoreVideo(
+          tokens,
+          normalizeWords(v.title),
+          [
+            ...normalizeWords(v.courseTitle),
+            ...normalizeWords(v.lessonTitle || v.lesson),
+            ...normalizeWords(v.description),
+          ]
+        );
+        if (score) scored.push({ v, score });
+      }
+      scored.sort((a, b) => compareScores(a.score, b.score));
+
+      const total = scored.length;
+      const page = scored.slice(offset, offset + limit).map((x) => x.v);
+      return res.json({
+        results: page,
+        total,
+        limit,
+        offset,
+        hasMore: offset + limit < total,
+      });
     }
 
-    res.json(visible);
+    // Default (empty-search) page: first `limit` rows, Load More via offset.
+    const total = visible.length;
+    const page = await enrich(visible.slice(offset, offset + limit));
+    return res.json({
+      results: page,
+      total,
+      limit,
+      offset,
+      hasMore: offset + limit < total,
+    });
   } catch (err) {
     throw new NotFoundException(
       "Error fetching training videos",
