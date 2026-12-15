@@ -40,6 +40,8 @@ export const createNotification = async (data: {
 export const notifyNewVideo = async (video: any, courseTitle: string, courseId: string) => {
   if (!video || !video.isPublished) return; // only notify for published videos
   if (video.hidden) return;
+  const linkKey = courseId || courseTitle;
+  if (!linkKey) return;
   await createNotification({
     type: "NEW_VIDEO",
     title: "New Training Video Available",
@@ -48,7 +50,7 @@ export const notifyNewVideo = async (video: any, courseTitle: string, courseId: 
     courseId,
     videoId: video.id,
     lessonId: video.lessonId || undefined,
-    link: `/courses/${encodeURIComponent(courseId)}`,
+    link: `/courses/${encodeURIComponent(linkKey)}`,
   });
 };
 
@@ -56,6 +58,8 @@ export const notifyNewVideo = async (video: any, courseTitle: string, courseId: 
 export const notifyUpcomingVideo = async (video: any, courseTitle: string, courseId: string) => {
   if (!video || !video.isPublished || video.hidden) return;
   if (!video.releaseDate || new Date(video.releaseDate) <= now()) return;
+  const linkKey = courseId || courseTitle;
+  if (!linkKey) return;
   const dateStr = new Date(video.releaseDate).toLocaleDateString();
   await createNotification({
     type: "UPCOMING_VIDEO",
@@ -65,7 +69,7 @@ export const notifyUpcomingVideo = async (video: any, courseTitle: string, cours
     courseId,
     videoId: video.id,
     lessonId: video.lessonId || undefined,
-    link: `/courses/${encodeURIComponent(courseId)}`,
+    link: `/courses/${encodeURIComponent(linkKey)}`,
   });
 };
 
